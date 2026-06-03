@@ -1,31 +1,22 @@
 # Aero Snap — Desktop (macOS + Windows)
 
-Tauri 2 + React 19 + TypeScript port of [Aero Snap iOS](../Aero-Snap).
+Tauri 2 + React 19 + TypeScript port of [Aero Snap iOS](https://github.com/RangeAreaScent/Aero-Snap).
 Same bundled SQLite, same domain types, same five search modes.
+
+## Download
+
+**[Latest release: v1.0.0-alpha](https://github.com/RangeAreaScent/Aero-Snap-Desktop/releases/latest)** — unsigned macOS Apple Silicon build:
+
+- [`.dmg`](https://github.com/RangeAreaScent/Aero-Snap-Desktop/releases/download/v1.0.0-alpha/Aero-Snap-1.0.0-aarch64-unsigned.dmg) (36 MB) — drag-to-Applications installer
+- [`.app.zip`](https://github.com/RangeAreaScent/Aero-Snap-Desktop/releases/download/v1.0.0-alpha/Aero-Snap-1.0.0-aarch64-unsigned.app.zip) (29 MB) — bundle only
+
+**First launch:** This is an unsigned build (notarization pending). macOS will block the first open with *"Apple cannot check it for malicious software."* **Right-click → Open** once to approve it, then it launches normally forever. Or System Settings → Privacy & Security → **Open Anyway**.
+
+Intel macOS, Windows .msi, and Linux packages will land when cross-platform CI is set up.
 
 ## Status
 
-**Scaffold — 2026-06-02.** Built fresh from the LOINC Snap desktop base
-(sibling Snap-series Tauri app). Aero-specific data layer is in place;
-the rich UI (Favorites, Collections, AD detail with notes, premium
-unlock flow) ports from iOS in follow-up sessions.
-
-What works today:
-- Window opens with the Aero rail (Search / FAR / TCDS / About).
-- Search tab queries the bundled SQLite across all 5 modes
-  (AD #, Make/Model, ATA, 14 CFR, full-text).
-- FAR tab does live citation/heading lookup.
-- TCDS tab does manufacturer/model/number lookup.
-- About tab pulls live counts from the SQLite `meta` table.
-
-Not yet ported from iOS:
-- AD detail view (applicability matrix, body, copy menu, notes).
-- Favorites + Collections + per-aircraft compliance.
-- PDF/CSV export wired through to the UI (`pdf.rs` and the export
-  command are in place — needs the UI layer).
-- Theme picker (7 themes) + App icon variants.
-- Onboarding.
-- License (Lemon Squeezy) UI surface — Rust commands are in place.
+**Feature-complete — 2026-06-02.** All 7 tabs (Search / FAR / TCDS / Favorites / Collections / Settings / About), all 5 search modes, AD detail + notes, Folders with per-aircraft compliance + CSV/PDF export, 7-theme picker with premium gating, system tray + global hotkey. See [HANDOFF.md](HANDOFF.md) for the full architecture, recipes, and QA checklist.
 
 ## Build
 
