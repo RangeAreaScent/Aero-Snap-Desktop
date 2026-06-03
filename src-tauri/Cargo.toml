@@ -1,0 +1,32 @@
+[package]
+name = "aerosnap"
+version = "1.0.0"
+description = "Aero Snap — offline FAA Airworthiness Directive, 14 CFR, and TCDS reference"
+authors = ["Ryan"]
+edition = "2021"
+
+[lib]
+name = "aerosnap_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+# Cmd/Ctrl+Shift+A from anywhere → focus the Aero window.
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+printpdf = "0.8"
+ureq = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
