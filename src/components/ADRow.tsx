@@ -6,6 +6,11 @@ interface Props {
   favorite: boolean;
   onSelect: () => void;
   onToggleFavorite: () => void;
+  /** Hide the inline ★ button. Used by Favorites tab where every row is
+   *  by definition starred — the redundant icon adds noise without
+   *  giving the user a new affordance. The detail-pane keeps its own
+   *  star toggle so unfavoriting is still one click away. */
+  hideStar?: boolean;
 }
 
 /// Compact AD list row used by Search / Favorites / Collections.
@@ -18,10 +23,12 @@ export function ADRow({
   favorite,
   onSelect,
   onToggleFavorite,
+  hideStar = false,
 }: Props) {
   return (
     <div
       className={`code-row${selected ? " code-row--selected" : ""}`}
+      data-ad-number={ad.adNumber}
       onClick={onSelect}
       role="button"
       tabIndex={0}
@@ -52,17 +59,19 @@ export function ADRow({
           <div className="code-row__chapter">Effective {ad.effectiveDate}</div>
         )}
       </div>
-      <button
-        className={`star-btn${favorite ? " star-btn--on" : ""}`}
-        title={favorite ? "Remove from favorites" : "Add to favorites"}
-        aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleFavorite();
-        }}
-      >
-        {favorite ? "★" : "☆"}
-      </button>
+      {!hideStar && (
+        <button
+          className={`star-btn${favorite ? " star-btn--on" : ""}`}
+          title={favorite ? "Remove from favorites" : "Add to favorites"}
+          aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite();
+          }}
+        >
+          {favorite ? "★" : "☆"}
+        </button>
+      )}
     </div>
   );
 }

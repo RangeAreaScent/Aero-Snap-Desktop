@@ -27,8 +27,7 @@ pub struct ADSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ADDetail {
     pub summary: ADSummary,
-    pub body: String,
-    pub body_dropped: bool,
+    pub body: String,           // empty string when full text is not bundled
     pub cfr_amendment: Option<String>,
     pub federal_register_id: Option<String>,
     pub compliance_time: Option<String>,
@@ -118,7 +117,22 @@ pub fn search_ad_by_number(
          ORDER BY effective_date DESC NULLS LAST \
          LIMIT ?2"
     );
-    let needle = format!("{}%", prefix);
+    // AD numbers are stored as YYYY-MM-SS (e.g. "2024-07-05"). If the user
+    // omits the zero-pad on the sequence part ("2024-7") we normalise each
+    // dash-separated segment to 2 digits so "2024-7" → "2024-07%".
+    // Segments already ≥ 2 chars (incl. revision suffixes like "R1") are
+    // kept verbatim.
+    let normalised = prefix
+        .split('-')
+        .enumerate()
+        .map(|(i, seg)| {
+            // Year segment (index 0) — never zero-pad (4 digits already).
+            if i == 0 || seg.len() != 1 { seg.to_string() }
+            else { format!("0{}", seg) }
+        })
+        .collect::<Vec<_>>()
+        .join("-");
+    let needle = format!("{}%", normalised);
     let mut stmt = conn.prepare(&sql).map_err(stringify)?;
     let rows = stmt
         .query_map(params![needle, limit as i64], read_ad_summary)
@@ -132,19 +146,56 @@ pub fn search_ad_by_make_model(
     limit: usize,
 ) -> Result<Vec<ADSummary>, String> {
     let conn = open(db_path)?;
-    let tokens: Vec<String> = query
+    // For each whitespace-separated token we build a LIKE needle.
+    // Additionally we strip a leading "C" or "C-" from model designators
+    // (e.g. "C172" → also search "172", "C-172" → "172") because the FAA
+    // applicability table stores plain numeric designators for Cessna models.
+    // The extra alias search is OR'd with the original so it never loses results.
+    let raw_tokens: Vec<String> = query
         .split_whitespace()
         .filter(|t| !t.is_empty())
-        .map(|t| format!("%{}%", t.to_lowercase()))
+        .map(|t| t.to_lowercase())
         .collect();
-    if tokens.is_empty() {
+    if raw_tokens.is_empty() {
         return Ok(vec![]);
     }
-    // (LOWER(mfr) LIKE ? OR LOWER(model) LIKE ?) AND … for each token.
-    let clause =
-        std::iter::repeat_n("(LOWER(a.manufacturer) LIKE ? OR LOWER(a.model) LIKE ?)", tokens.len())
-            .collect::<Vec<_>>()
-            .join(" AND ");
+
+    // Build per-token aliases. Each token may match manufacturer OR model;
+    // tokens that look like Cessna model designators also match without the
+    // leading "c" (e.g. "c172" → additionally try "172").
+    let mut clause_parts: Vec<String> = Vec::new();
+    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+    for tok in &raw_tokens {
+        let needle = format!("%{}%", tok);
+        // Alternate: strip leading 'c' or 'c-' for Cessna-style designators.
+        let alt: Option<String> = {
+            let stripped = tok.strip_prefix("c-").or_else(|| {
+                if tok.starts_with('c') && tok.len() > 1
+                    && tok.chars().nth(1).map(|c| c.is_ascii_digit()).unwrap_or(false)
+                {
+                    Some(&tok[1..])
+                } else {
+                    None
+                }
+            });
+            stripped.map(|s| format!("%{}%", s))
+        };
+        if let Some(ref a) = alt {
+            clause_parts.push(
+                "(LOWER(a.manufacturer) LIKE ? OR LOWER(a.model) LIKE ? OR LOWER(a.model) LIKE ?)".to_string()
+            );
+            binds.push(needle.clone().into());
+            binds.push(needle.into());
+            binds.push(a.clone().into());
+        } else {
+            clause_parts.push(
+                "(LOWER(a.manufacturer) LIKE ? OR LOWER(a.model) LIKE ?)".to_string()
+            );
+            binds.push(needle.clone().into());
+            binds.push(needle.into());
+        }
+    }
+    let clause = clause_parts.join(" AND ");
     let sql = format!(
         "SELECT DISTINCT ad.ad_number, ad.ad_year, ad.title, ad.effective_date, \
                          ad.ata_chapter, ad.is_emergency, ad.summary \
@@ -154,11 +205,6 @@ pub fn search_ad_by_make_model(
          ORDER BY ad.effective_date DESC NULLS LAST \
          LIMIT ?"
     );
-    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
-    for tok in &tokens {
-        binds.push(tok.clone().into());
-        binds.push(tok.clone().into());
-    }
     binds.push((limit as i64).into());
     let mut stmt = conn.prepare(&sql).map_err(stringify)?;
     let rows = stmt
@@ -173,15 +219,24 @@ pub fn search_ad_by_ata(
     limit: usize,
 ) -> Result<Vec<ADSummary>, String> {
     let conn = open(db_path)?;
+    // ATA chapters are stored as zero-padded 2-digit strings ("05", "27", "53").
+    // Allow prefix matching so a single digit "5" returns all 5x chapters
+    // (53 Fuselage, 55 Stabilizers, 57 Wings, etc.) and an exact 2-digit entry
+    // returns just that chapter. Also normalise single-digit input to its
+    // padded form so "5" → "05%" (exact) and "53" → "53%" (exact ATA 53).
+    let needle = match chapter.trim() {
+        s if s.len() == 1 => format!("0{}%", s),   // "5"  → "05%"  (ATA 05 only; prefix of one chapter)
+        s => format!("{}%", s),                      // "53" → "53%", "5" two-digit → prefix
+    };
     let sql = format!(
         "SELECT {AD_SUMMARY_COLS} FROM airworthiness_directives \
-         WHERE ata_chapter = ?1 \
+         WHERE ata_chapter LIKE ?1 \
          ORDER BY effective_date DESC NULLS LAST \
          LIMIT ?2"
     );
     let mut stmt = conn.prepare(&sql).map_err(stringify)?;
     let rows = stmt
-        .query_map(params![chapter, limit as i64], read_ad_summary)
+        .query_map(params![needle, limit as i64], read_ad_summary)
         .map_err(stringify)?;
     collect(rows)
 }
@@ -192,8 +247,8 @@ pub fn search_ad_fts(
     limit: usize,
 ) -> Result<Vec<ADSummary>, String> {
     let conn = open(db_path)?;
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    let fts_query = build_fts_query(query);
+    if fts_query.is_empty() {
         return Ok(vec![]);
     }
     let sql = format!(
@@ -205,9 +260,40 @@ pub fn search_ad_fts(
     );
     let mut stmt = conn.prepare(&sql).map_err(stringify)?;
     let rows = stmt
-        .query_map(params![trimmed, limit as i64], read_ad_summary)
+        .query_map(params![fts_query, limit as i64], read_ad_summary)
         .map_err(stringify)?;
     collect(rows)
+}
+
+/// Builds a safe FTS5 MATCH expression from raw user input.
+///
+/// FTS5 treats `.`, `-`, and quotes as syntactic operators, so passing
+/// a citation like `43.13` or an AD number like `2024-17-05` straight
+/// through produces `syntax error near "."`. We tokenize on FTS5
+/// punctuation, double-quote each token (FTS5 phrase syntax), and AND
+/// them together. The last token gets a `*` suffix so incremental typing
+/// matches partial words (e.g. "corro" → "corrosion").
+fn build_fts_query(raw: &str) -> String {
+    let tokens: Vec<&str> = raw
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return String::new();
+    }
+    let last = tokens.len() - 1;
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            if i == last {
+                format!("\"{}\"*", t)
+            } else {
+                format!("\"{}\"", t)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 pub fn search_far(
@@ -302,7 +388,7 @@ pub fn search_ac(
 pub fn get_ad_detail(db_path: &Path, ad_number: &str) -> Result<Option<ADDetail>, String> {
     let conn = open(db_path)?;
     let sql = "SELECT ad_number, ad_year, title, effective_date, ata_chapter, is_emergency, summary, \
-                      body, body_dropped, cfr_amendment, federal_register_id, compliance_time, \
+                      body, cfr_amendment, federal_register_id, compliance_time, \
                       supersedes, superseded_by, pdf_url, fr_url \
                FROM airworthiness_directives WHERE ad_number = ?1";
     let mut stmt = conn.prepare(sql).map_err(stringify)?;
@@ -319,14 +405,13 @@ pub fn get_ad_detail(db_path: &Path, ad_number: &str) -> Result<Option<ADDetail>
                     summary: row.get(6)?,
                 },
                 body: row.get(7)?,
-                body_dropped: row.get::<_, i64>(8)? != 0,
-                cfr_amendment: row.get(9)?,
-                federal_register_id: row.get(10)?,
-                compliance_time: row.get(11)?,
-                supersedes: row.get(12)?,
-                superseded_by: row.get(13)?,
-                pdf_url: row.get(14)?,
-                fr_url: row.get(15)?,
+                cfr_amendment: row.get(8)?,
+                federal_register_id: row.get(9)?,
+                compliance_time: row.get(10)?,
+                supersedes: row.get(11)?,
+                superseded_by: row.get(12)?,
+                pdf_url: row.get(13)?,
+                fr_url: row.get(14)?,
             })
         })
         .optional()
@@ -356,6 +441,77 @@ pub fn get_applicability(
                 notes: row.get(7)?,
             })
         })
+        .map_err(stringify)?;
+    collect(rows)
+}
+
+// ===================== Browse =====================
+
+/// One row in a browse category list (ATA chapter or manufacturer).
+#[derive(Debug, Serialize)]
+pub struct BrowseEntry {
+    pub key: String,
+    pub count: i64,
+}
+
+/// All ATA chapters present in the database, sorted ascending, with AD count.
+pub fn list_ata_chapters(db_path: &Path) -> Result<Vec<BrowseEntry>, String> {
+    let conn = open(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT ata_chapter, COUNT(*) AS cnt \
+             FROM airworthiness_directives \
+             WHERE ata_chapter IS NOT NULL AND ata_chapter != '' \
+             GROUP BY ata_chapter \
+             ORDER BY ata_chapter ASC",
+        )
+        .map_err(stringify)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(BrowseEntry {
+                key: row.get(0)?,
+                count: row.get(1)?,
+            })
+        })
+        .map_err(stringify)?;
+    collect(rows)
+}
+
+/// All manufacturers in ad_applicability, sorted by AD count descending.
+pub fn list_manufacturers(db_path: &Path) -> Result<Vec<BrowseEntry>, String> {
+    let conn = open(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT manufacturer, COUNT(DISTINCT ad_number) AS cnt \
+             FROM ad_applicability \
+             WHERE manufacturer IS NOT NULL AND TRIM(manufacturer) != '' \
+             GROUP BY manufacturer \
+             ORDER BY cnt DESC, manufacturer ASC",
+        )
+        .map_err(stringify)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(BrowseEntry {
+                key: row.get(0)?,
+                count: row.get(1)?,
+            })
+        })
+        .map_err(stringify)?;
+    collect(rows)
+}
+
+/// All emergency ADs, most recent first.
+pub fn get_emergency_ads(db_path: &Path, limit: usize) -> Result<Vec<ADSummary>, String> {
+    let conn = open(db_path)?;
+    let sql = format!(
+        "SELECT {AD_SUMMARY_COLS} FROM airworthiness_directives \
+         WHERE is_emergency = 1 \
+         ORDER BY effective_date DESC NULLS LAST \
+         LIMIT ?1"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(stringify)?;
+    let rows = stmt
+        .query_map(params![limit as i64], read_ad_summary)
         .map_err(stringify)?;
     collect(rows)
 }

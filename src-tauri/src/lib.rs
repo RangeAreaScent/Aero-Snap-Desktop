@@ -7,6 +7,7 @@
 
 mod aero;
 mod license;
+mod menu;
 mod pdf;
 mod store;
 
@@ -107,6 +108,28 @@ fn get_applicability(
 #[tauri::command]
 fn database_meta(state: tauri::State<'_, AppState>) -> Result<HashMap<String, String>, String> {
     aero::database_meta(&state.db_path)
+}
+
+#[tauri::command]
+fn list_ata_chapters(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<aero::BrowseEntry>, String> {
+    aero::list_ata_chapters(&state.db_path)
+}
+
+#[tauri::command]
+fn list_manufacturers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<aero::BrowseEntry>, String> {
+    aero::list_manufacturers(&state.db_path)
+}
+
+#[tauri::command]
+fn get_emergency_ads(
+    state: tauri::State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<aero::ADSummary>, String> {
+    aero::get_emergency_ads(&state.db_path, limit.unwrap_or(500))
 }
 
 // ===================== Cross-cutting plumbing =====================
@@ -259,7 +282,12 @@ pub fn run() {
                 .app_data_dir()
                 .expect("could not resolve app data directory");
             app.manage(AppState { db_path, data_dir });
+            // Phase D — install the native macOS / Windows menu bar.
+            menu::install(app.handle())?;
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            menu::handle(app, event.id().as_ref());
         })
         .invoke_handler(tauri::generate_handler![
             search_ad_by_number,
@@ -272,6 +300,9 @@ pub fn run() {
             get_ad_detail,
             get_applicability,
             database_meta,
+            list_ata_chapters,
+            list_manufacturers,
+            get_emergency_ads,
             store_read,
             store_write,
             write_text_file,

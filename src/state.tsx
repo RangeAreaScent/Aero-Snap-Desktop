@@ -20,6 +20,8 @@ import type {
 /** Free-tier capacity. Premium unlocks unlimited. */
 export const FREE_FAVORITES_MAX = 25;
 export const FREE_COLLECTIONS_MAX = 10;
+/** Cap on the recents list. Tariff UK uses 50 — Aero matches for series parity. */
+export const RECENT_MAX = 50;
 
 /** Loads a JSON document once, then persists every change atomically. */
 function usePersistentState<T>(
@@ -92,6 +94,15 @@ interface AppData {
   setNote: (adNumber: string, body: string) => void;
   deleteNote: (adNumber: string) => void;
 
+  // Recents — LRU of last 50 ADs the user opened in the detail pane.
+  // Surfaced in the Search empty-state and in the ⌘K palette so the user
+  // can pop back to whatever they were looking at without re-typing.
+  // Persists to disk via the same store pipeline as favorites/notes.
+  recents: ADSummary[];
+  pushRecent: (ad: ADSummary) => void;
+  removeRecent: (adNumber: string) => void;
+  clearRecents: () => void;
+
   /** Effective caps — Infinity when premium is unlocked. */
   favoritesMax: number;
   collectionsMax: number;
@@ -115,6 +126,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [notes, updateNotes, notesReady] = usePersistentState<NoteMap>(
     "notes",
     {},
+  );
+  const [recents, updateRecents, recentsReady] = usePersistentState<ADSummary[]>(
+    "recents",
+    [],
   );
   const [premiumPrompt, setPremiumPrompt] = useState<string | null>(null);
 
@@ -314,10 +329,36 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     [updateNotes],
   );
 
+  // ===== Recents =====
+  // Most-recently-viewed AD goes to position 0. If the AD is already in
+  // the list, we promote (filter+prepend) rather than insert a duplicate.
+  // Capped at RECENT_MAX (50, same as Tariff UK) so the persisted JSON
+  // stays small.
+  const pushRecent = useCallback(
+    (ad: ADSummary) => {
+      updateRecents((prev) => {
+        const without = prev.filter((r) => r.adNumber !== ad.adNumber);
+        return [ad, ...without].slice(0, RECENT_MAX);
+      });
+    },
+    [updateRecents],
+  );
+
+  const removeRecent = useCallback(
+    (adNumber: string) => {
+      updateRecents((prev) => prev.filter((r) => r.adNumber !== adNumber));
+    },
+    [updateRecents],
+  );
+
+  const clearRecents = useCallback(() => {
+    updateRecents(() => []);
+  }, [updateRecents]);
+
   return (
     <AppDataContext.Provider
       value={{
-        ready: favReady && colReady && notesReady,
+        ready: favReady && colReady && notesReady && recentsReady,
         favorites,
         isFavorite,
         toggleFavorite,
@@ -334,6 +375,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         noteText,
         setNote,
         deleteNote,
+        recents,
+        pushRecent,
+        removeRecent,
+        clearRecents,
         favoritesMax,
         collectionsMax,
         premiumPrompt,

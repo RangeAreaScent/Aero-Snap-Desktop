@@ -62,7 +62,7 @@ export function CollectionFormModal({
     >
       <div className="form">
         <Field label="Kind">
-          <div className="mode-row">
+          <div className="mode-row mode-row--auto">
             <button
               className={`chip${kind === "aircraft" ? " chip--active" : ""}`}
               onClick={() => setKind("aircraft")}

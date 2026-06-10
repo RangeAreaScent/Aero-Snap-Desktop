@@ -17,8 +17,7 @@ export interface ADSummary {
 
 export interface ADDetail {
   summary: ADSummary;
-  body: string;            // may be empty for body-dropped ADs
-  bodyDropped: boolean;
+  body: string;            // empty string when full text is not bundled
   cfrAmendment: string | null;
   federalRegisterId: string | null;
   complianceTime: string | null;
@@ -98,4 +97,9 @@ export interface ADNote {
   adNumber: string;
   body: string;
   updatedAt: number;       // unix seconds
+}
+
+export interface BrowseEntry {
+  key: string;
+  count: number;
 }

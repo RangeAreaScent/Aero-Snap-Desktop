@@ -29,6 +29,7 @@ export function ADDetailView({ adNumber }: Props) {
     isFavorite, toggleFavorite,
     setNote, deleteNote, notes,
     collections, addToCollection, isInCollection,
+    pushRecent,
   } = useAppData();
 
   useEffect(() => {
@@ -47,6 +48,10 @@ export function ADDetailView({ adNumber }: Props) {
         setDetail(d);
         setApplicability(a);
         if (!d) setError(`AD ${adNumber} was not found in the bundled corpus.`);
+        // Phase A — push to recents only when the detail actually
+        // resolved. Browsing past a row that 404s shouldn't pollute
+        // the recents list.
+        if (d) pushRecent(d.summary);
       })
       .catch((e) => {
         if (active) setError(String(e));
@@ -70,11 +75,7 @@ export function ADDetailView({ adNumber }: Props) {
   }
 
   if (!adNumber) {
-    return (
-      <div className="detail-pane detail-pane--empty">
-        <p>Select an AD to see its details.</p>
-      </div>
-    );
+    return <EmptyDetail />;
   }
   if (loading) {
     return (
@@ -215,26 +216,7 @@ export function ADDetailView({ adNumber }: Props) {
 
       {/* ===== Full text ===== */}
       <Section title="Full text">
-        {detail.bodyDropped ? (
-          <div className="body-dropped">
-            <p className="body-dropped__label">Full body archived offline</p>
-            <p className="body-dropped__hint">
-              This AD's full body text isn't bundled (15-year cutoff). The
-              summary above is from the FAA's published metadata; the
-              authoritative full text lives on Federal Register.
-            </p>
-            {detail.frUrl && (
-              <a
-                className="btn btn--primary"
-                href={detail.frUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open on Federal Register →
-              </a>
-            )}
-          </div>
-        ) : detail.body ? (
+        {detail.body ? (
           <pre className="detail-prose detail-prose--mono">{detail.body}</pre>
         ) : (
           <p className="detail-prose detail-prose--muted">
@@ -460,3 +442,36 @@ function composeFullDetail(d: ADDetail, app: ADApplicability[]): string {
   if (d.pdfUrl) lines.push(`Official PDF:    ${d.pdfUrl}`);
   return lines.join("\n");
 }
+
+function EmptyDetail() {
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent);
+  const mod = isMac ? "⌘" : "Ctrl";
+  return (
+    <div className="detail-pane detail-pane--empty detail-empty">
+      <div className="detail-empty__title">Select an AD</div>
+      <div className="detail-empty__hint">
+        Use the list on the left, or try these shortcuts:
+      </div>
+      <ul className="detail-empty__keys">
+        <li><kbd>↑</kbd> <kbd>↓</kbd> Browse results and recents</li>
+        <li><kbd>↵</kbd> Open the focused AD</li>
+        <li><kbd>Esc</kbd> Return focus to the search box</li>
+        <li><kbd>{mod}K</kbd> Command palette — jump to any AD</li>
+        <li><kbd>{mod}F</kbd> Go to Search and focus the input</li>
+        <li><kbd>{mod}C</kbd> Copy the selected AD number</li>
+        <li><kbd>{mod}D</kbd> Star or unstar the selected AD</li>
+        <li><kbd>{mod}B</kbd> Toggle the list pane</li>
+        <li><kbd>{mod}1</kbd> Search</li>
+        <li><kbd>{mod}2</kbd> Browse</li>
+        <li><kbd>{mod}3</kbd> FAR — Federal Aviation Regulations</li>
+        <li><kbd>{mod}4</kbd> TCDS — Type Certificate Data Sheets</li>
+        <li><kbd>{mod}5</kbd> Favourites</li>
+        <li><kbd>{mod}6</kbd> Collections</li>
+        <li><kbd>{mod}7</kbd> Settings</li>
+      </ul>
+    </div>
+  );
+}
+

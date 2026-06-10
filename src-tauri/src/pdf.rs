@@ -170,6 +170,63 @@ impl Layout {
         }
     }
 
+    /// Polish Pack §10.6 — thin grey horizontal rule between two rows.
+    /// Sits ~4.5mm above `self.y` so it falls in the natural gap below
+    /// the previous row's baseline and never crosses the next row's
+    /// letters. Tariff UK pattern; ported verbatim (Aero rows use a
+    /// similar 10.5pt body so the 4.5mm offset is still right).
+    fn hr(&mut self) {
+        self.cur.push(Op::EndTextSection);
+        self.cur.push(Op::SetOutlineColor {
+            col: Color::Rgb(Rgb {
+                r: 0.85,
+                g: 0.85,
+                b: 0.85,
+                icc_profile: None,
+            }),
+        });
+        self.cur.push(Op::SetOutlineThickness { pt: Pt(0.4) });
+        let y = mm_to_pt(self.y + 4.5);
+        let x_left = mm_to_pt(MARGIN);
+        let x_right = mm_to_pt(PAGE_W - MARGIN);
+        self.cur.push(Op::DrawLine {
+            line: Line {
+                points: vec![
+                    LinePoint { p: Point { x: Pt(x_left),  y: Pt(y) }, bezier: false },
+                    LinePoint { p: Point { x: Pt(x_right), y: Pt(y) }, bezier: false },
+                ],
+                is_closed: false,
+            },
+        });
+        self.cur.push(Op::StartTextSection);
+    }
+
+    /// Polish Pack §10.6 — center-aligned single-line text. Approximate
+    /// width via units() × half-font-size — proportional fonts won't be
+    /// pixel-perfect but is good enough for a header line.
+    fn text_centered(&mut self, s: &str, size: f32, bold: bool) {
+        let font = if bold { self.bold.clone() } else { self.regular.clone() };
+        let line_h = size * 1.34 * MM_PER_PT;
+        if self.y < BOTTOM_LIMIT {
+            self.new_page();
+        }
+        let text_units = units(s);
+        let unit_mm = 0.5 * size * MM_PER_PT;
+        let text_width_mm = (text_units as f32) * unit_mm;
+        let left_mm = (PAGE_W - text_width_mm) / 2.0;
+        let x = mm_to_pt(left_mm.max(MARGIN));
+        let y = mm_to_pt(self.y);
+        self.cur.push(Op::SetTextMatrix {
+            matrix: TextMatrix::Translate(Pt(x), Pt(y)),
+        });
+        self.cur.push(Op::SetFontSize { size: Pt(size), font: font.clone() });
+        self.cur.push(Op::WriteText {
+            items: vec![TextItem::Text(s.to_string())],
+            font,
+        });
+        self.y -= line_h;
+    }
+
     fn finish(mut self) -> Vec<PdfPage> {
         if self.cur.len() > 1 {
             self.cur.push(Op::EndTextSection);
@@ -197,17 +254,19 @@ pub fn export(path: &str, title: &str, entries: &[ExportEntry]) -> Result<(), St
 
     let mut layout = Layout::new(regular_id, bold_id);
 
-    layout.text(title, 18.0, 0.0, true);
+    // Polish Pack §10.6 — centered header + small subtitle. Mirrors the
+    // Tariff UK Calculator export so collection PDFs across the Snap
+    // series share a visual identity.
+    layout.text_centered(title, 18.0, true);
     layout.gap(1.5);
-    layout.text(
+    layout.text_centered(
         &format!("{} entries  -  Aero Snap", entries.len()),
         9.0,
-        0.0,
         false,
     );
     layout.gap(5.0);
 
-    for e in entries {
+    for (i, e) in entries.iter().enumerate() {
         layout.text(&e.code, 13.0, 0.0, true);
         layout.text(&e.description, 10.5, 0.0, false);
         if !e.note.trim().is_empty() {
@@ -227,6 +286,10 @@ pub fn export(path: &str, title: &str, entries: &[ExportEntry]) -> Result<(), St
         }
         layout.text(&meta, 8.5, 5.0, false);
         layout.gap(4.5);
+        // Polish Pack §10.6 — thin grey rule between entries (not after the last).
+        if i < entries.len() - 1 {
+            layout.hr();
+        }
     }
 
     // Source attribution. The bundled FAA / 14 CFR / TCDS / AC datasets

@@ -7,6 +7,7 @@ import type {
   ADDetail,
   ADSummary,
   ACEntry,
+  BrowseEntry,
   FARSection,
   TCDSummary,
 } from "./types";
@@ -55,6 +56,20 @@ export function getApplicability(adNumber: string): Promise<ADApplicability[]> {
 
 export function databaseMeta(): Promise<Record<string, string>> {
   return invoke<Record<string, string>>("database_meta");
+}
+
+// ---------- Browse ----------
+
+export function listAtaChapters(): Promise<BrowseEntry[]> {
+  return invoke<BrowseEntry[]>("list_ata_chapters");
+}
+
+export function listManufacturers(): Promise<BrowseEntry[]> {
+  return invoke<BrowseEntry[]>("list_manufacturers");
+}
+
+export function getEmergencyAds(limit?: number): Promise<ADSummary[]> {
+  return invoke<ADSummary[]>("get_emergency_ads", { limit });
 }
 
 // ---------- Generic JSON KV ----------

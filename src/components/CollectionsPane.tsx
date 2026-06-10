@@ -1,26 +1,36 @@
 import { useEffect, useRef, useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { searchADByMakeModel, searchADByNumber } from "../api";
 import { exportFolderCSV, exportFolderPDF } from "../export";
 import { useAppData } from "../state";
 import type { ADSummary, AircraftCollection } from "../types";
+import { useListKeyNav } from "../hooks/useListKeyNav";
 import { ADDetailView } from "./ADDetailView";
 import { ADRow } from "./ADRow";
 import { CollectionFormModal } from "./CollectionFormModal";
+import { SplitPane } from "./SplitPane";
 
 /// Collections tab — list / detail toggle.
 /// Mirrors iOS `AircraftCollectionsView` and the ICD/LOINC desktop
 /// `CollectionsView` (list state with create button → drill into a
 /// detail that holds either auto-matched aircraft ADs or a manual
 /// folder of items + per-item compliance ticks).
-export function CollectionsPane() {
+interface CollectionsPaneProps {
+  // Controlled from AppShell so the open collection survives sidebar
+  // tab navigation — switching to Search and back used to dump the
+  // user out of the detail view.
+  openId: string | null;
+  setOpenId: (id: string | null) => void;
+}
+
+export function CollectionsPane({ openId, setOpenId }: CollectionsPaneProps) {
   const { collections } = useAppData();
-  const [openId, setOpenId] = useState<string | null>(null);
   const open = collections.find((c) => c.id === openId) ?? null;
 
   // The open collection got deleted somewhere — fall back to the list.
   useEffect(() => {
     if (openId && !open) setOpenId(null);
-  }, [openId, open]);
+  }, [openId, open, setOpenId]);
 
   if (open) {
     return <CollectionDetail collection={open} onBack={() => setOpenId(null)} />;
@@ -121,14 +131,20 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
     isFavorite, toggleFavorite,
     renameCollection, deleteCollection,
     addToCollection, removeFromCollection,
-    setItemCompliance,
   } = useAppData();
 
   const [selected, setSelected] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // Multi-select mode — same UX as Favorites: header "Select" button
+  // toggles the mode, rows show a checkbox, and a bulk-action bar
+  // appears with PDF / CSV / Remove (folder-only) / Cancel.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
 
   // Auto-matched ADs for aircraft kind (broad query on the model).
   const [autoAds, setAutoAds] = useState<ADSummary[]>([]);
@@ -141,6 +157,7 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
     function onDown(e: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
+        setExportMenuOpen(false);
       }
     }
     document.addEventListener("mousedown", onDown);
@@ -183,23 +200,40 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
     setTimeout(() => setStatus((s) => (s === msg ? null : s)), 2000);
   }
 
-  function confirmDelete() {
+  async function confirmDelete() {
     setMenuOpen(false);
-    if (window.confirm(`Delete "${collection.name}"? This cannot be undone.`)) {
+    // Tauri 2 webview silently swallows window.confirm; use ask() from
+    // the plugin-dialog so the native OS dialog actually fires.
+    const ok = await ask(`Delete "${collection.name}"? This cannot be undone.`, {
+      title: "Delete Collection",
+      kind: "warning",
+    });
+    if (ok) {
       deleteCollection(collection.id);
       onBack();
     }
   }
 
   async function exportCSV() {
-    setMenuOpen(false);
+    setExportMenuOpen(false);
     try { if (await exportFolderCSV(collection)) flash("CSV saved"); }
     catch (e) { flash(`Export failed: ${e}`); }
   }
   async function exportPDF() {
-    setMenuOpen(false);
+    setExportMenuOpen(false);
     try { if (await exportFolderPDF(collection)) flash("PDF saved"); }
     catch (e) { flash(`Export failed: ${e}`); }
+  }
+
+  // The Export and ⋯ menus are mutually exclusive — opening one closes
+  // the other so they never overlap visually.
+  function toggleExportMenu() {
+    setMenuOpen(false);
+    setExportMenuOpen((o) => !o);
+  }
+  function toggleMoreMenu() {
+    setExportMenuOpen(false);
+    setMenuOpen((o) => !o);
   }
 
   // The list source depends on kind:
@@ -211,10 +245,85 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
     .filter((s): s is ADSummary => !!s);
   const listAds = showAuto ? autoAds : pinnedAds;
 
+  // Auto-exit Select mode when the list empties.
+  useEffect(() => {
+    if (listAds.length === 0 && selecting) {
+      setSelecting(false);
+      setPicked(new Set());
+    }
+  }, [listAds.length, selecting]);
+
+  function togglePick(adNumber: string) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(adNumber)) next.delete(adNumber);
+      else next.add(adNumber);
+      return next;
+    });
+  }
+  function cancelSelect() {
+    setSelecting(false);
+    setPicked(new Set());
+  }
+  function pickedAds(): ADSummary[] {
+    return listAds.filter((a) => picked.has(a.adNumber));
+  }
+  async function bulkRemove() {
+    if (picked.size === 0) return;
+    const n = picked.size;
+    const ok = await ask(
+      `Remove ${n} AD${n === 1 ? "" : "s"} from "${collection.name}"?`,
+      { title: "Remove from Collection", kind: "warning" },
+    );
+    if (!ok) return;
+    picked.forEach((adNumber) => removeFromCollection(collection.id, adNumber));
+    if (selected && picked.has(selected)) setSelected(null);
+    cancelSelect();
+    flash(`Removed ${n} AD${n === 1 ? "" : "s"}`);
+  }
+  async function bulkExportPDF() {
+    const items = pickedAds();
+    if (items.length === 0) return;
+    // Reuse the existing folder export; the temporary AircraftCollection
+    // shape is the same so we can build an ad-hoc one to feed the pipeline.
+    const adHoc: AircraftCollection = {
+      ...collection,
+      items: collection.items.filter((i) => picked.has(i.adNumber)),
+    };
+    try {
+      if (await exportFolderPDF(adHoc)) {
+        flash(`Exported ${items.length} as PDF`);
+        cancelSelect();
+      }
+    } catch (e) {
+      flash(`Export failed: ${e}`);
+    }
+  }
+  async function bulkExportCSV() {
+    const items = pickedAds();
+    if (items.length === 0) return;
+    const adHoc: AircraftCollection = {
+      ...collection,
+      items: collection.items.filter((i) => picked.has(i.adNumber)),
+    };
+    try {
+      if (await exportFolderCSV(adHoc)) {
+        flash(`Exported ${items.length} as CSV`);
+        cancelSelect();
+      }
+    } catch (e) {
+      flash(`Export failed: ${e}`);
+    }
+  }
+
+  // Phase A — ↑↓ navigate ADs inside the open collection (disabled in select mode).
+  useListKeyNav(selecting ? [] : listAds, selected, setSelected);
+
   return (
-    <div className="split">
-      <div className="split__left">
-        <section className="pane">
+    <>
+      <SplitPane
+        left={
+          <section className="pane">
           <header className="pane__head pane__head--row">
             <button className="icon-btn" title="Back" onClick={onBack}>‹</button>
             <div className="collection-head">
@@ -232,26 +341,74 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
                 </div>
               </div>
             </div>
-            <div className="menu-wrap" ref={menuRef}>
-              <button className="icon-btn" title="Actions" onClick={() => setMenuOpen((o) => !o)}>⋯</button>
-              {menuOpen && (
-                <div className="menu" role="menu">
-                  <button className="menu__item" onClick={() => { setMenuOpen(false); setRenameOpen(true); }}>
-                    <span>Rename / edit</span>
+            {!selecting && (
+              <div className="collection-actions" ref={menuRef}>
+                {listAds.length > 0 && (
+                  <button
+                    className="icon-btn"
+                    onClick={() => setSelecting(true)}
+                    title="Select items"
+                  >
+                    ☐
                   </button>
-                  <button className="menu__item" disabled={collection.items.length === 0 && !showAuto} onClick={exportCSV}>
-                    <span>Export as CSV</span>
+                )}
+                {/* Export is its own visible button — the most frequent action
+                    in audit/turnover workflows, so it shouldn't be buried
+                    inside the kebab. PDF / CSV chooser is a small dropdown. */}
+                <div className="menu-wrap">
+                  <button
+                    className="icon-btn"
+                    title="Export this collection"
+                    onClick={toggleExportMenu}
+                    disabled={collection.items.length === 0 && !showAuto}
+                  >
+                    ⬆
                   </button>
-                  <button className="menu__item" disabled={collection.items.length === 0 && !showAuto} onClick={exportPDF}>
-                    <span>Export as PDF</span>
-                  </button>
-                  <button className="menu__item menu__item--danger" onClick={confirmDelete}>
-                    <span>Delete collection</span>
-                  </button>
+                  {exportMenuOpen && (
+                    <div className="menu" role="menu">
+                      <button className="menu__item" onClick={exportPDF}>
+                        <span>Export as PDF</span>
+                      </button>
+                      <button className="menu__item" onClick={exportCSV}>
+                        <span>Export as CSV</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+                <div className="menu-wrap">
+                  <button className="icon-btn" title="Actions" onClick={toggleMoreMenu}>⋯</button>
+                  {menuOpen && (
+                    <div className="menu" role="menu">
+                      <button className="menu__item" onClick={() => { setMenuOpen(false); setRenameOpen(true); }}>
+                        <span>Rename / edit</span>
+                      </button>
+                      <button className="menu__item menu__item--danger" onClick={confirmDelete}>
+                        <span>Delete collection</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </header>
+
+          {/* Multi-select action bar — folder collections expose Remove
+              (you pinned them, you can unpin them); aircraft auto-match
+              collections show only Export (the row → AD link is derived,
+              not user-owned). */}
+          {selecting && (
+            <div className="multi-bar">
+              <span className="multi-bar__count">
+                {picked.size} of {listAds.length} selected
+              </span>
+              <button className="icon-btn" title="Export as PDF" disabled={picked.size === 0} onClick={bulkExportPDF}>📄</button>
+              <button className="icon-btn" title="Export as CSV" disabled={picked.size === 0} onClick={bulkExportCSV}>📊</button>
+              {!showAuto && (
+                <button className="icon-btn icon-btn--danger" title="Remove from folder" disabled={picked.size === 0} onClick={bulkRemove}>🗑</button>
+              )}
+              <button className="icon-btn" title="Cancel" onClick={cancelSelect}>✕</button>
+            </div>
+          )}
 
           {collection.notes && (
             <p className="collection-notes">{collection.notes}</p>
@@ -287,51 +444,39 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
           )}
 
           <div className="result-list">
-            {listAds.map((ad) => {
-              const item = collection.items.find((i) => i.adNumber === ad.adNumber);
-              return (
-                <div key={ad.adNumber} className="collection-row">
-                  {!showAuto && (
+            {listAds.map((ad) => (
+                <div key={ad.adNumber} className="search-row-wrap">
+                  {/* Multi-select checkbox replaces the compliance tick
+                      while we're in selecting mode; once the user cancels
+                      the bar, the compliance tick returns. */}
+                  {selecting && (
                     <input
                       type="checkbox"
-                      className="compliance-tick"
-                      title={item?.complied ? "Mark not complied" : "Mark complied"}
-                      checked={item?.complied ?? false}
-                      onChange={(e) => setItemCompliance(collection.id, ad.adNumber, e.target.checked)}
+                      className="search-row__check"
+                      checked={picked.has(ad.adNumber)}
+                      onChange={() => togglePick(ad.adNumber)}
+                      aria-label={`Select AD ${ad.adNumber}`}
                     />
                   )}
-                  <div className="collection-row__main">
+                  <div className="search-row-wrap__row">
                     <ADRow
                       ad={ad}
-                      selected={selected === ad.adNumber}
+                      selected={!selecting && selected === ad.adNumber}
                       favorite={isFavorite(ad.adNumber)}
-                      onSelect={() => setSelected(ad.adNumber)}
+                      onSelect={() => {
+                        if (selecting) togglePick(ad.adNumber);
+                        else setSelected(ad.adNumber);
+                      }}
                       onToggleFavorite={() => toggleFavorite(ad)}
                     />
-                    {!showAuto && item?.complied && item.compliedAt && (
-                      <p className="collection-row__compliance">
-                        ✓ Complied {new Date(item.compliedAt * 1000).toLocaleDateString()}
-                      </p>
-                    )}
                   </div>
-                  {!showAuto && (
-                    <button
-                      className="icon-btn"
-                      title="Remove from folder"
-                      onClick={() => removeFromCollection(collection.id, ad.adNumber)}
-                    >
-                      ✕
-                    </button>
-                  )}
                 </div>
-              );
-            })}
+            ))}
           </div>
-        </section>
-      </div>
-      <div className="split__right">
-        <ADDetailView adNumber={selected} />
-      </div>
+          </section>
+        }
+        right={<ADDetailView adNumber={selected} />}
+      />
 
       {renameOpen && (
         <CollectionFormModal
@@ -356,6 +501,6 @@ function CollectionDetail({ collection, onBack }: DetailProps) {
       {/* Unused-import quiet for `addToCollection` until the Detail-side
           "add to folder" menu lands in stage 3. */}
       {false && <span>{addToCollection.length}</span>}
-    </div>
+    </>
   );
 }
